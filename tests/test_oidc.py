@@ -20,6 +20,8 @@ sys.path.insert(
 import oidc  # noqa: E402
 from oidc import (  # noqa: E402
     InvalidCallbackError,
+    InvalidCredentialsError,
+    LoginFlowError,
     OIDCClient,
     TokenExchangeError,
     TokenManager,
@@ -27,7 +29,9 @@ from oidc import (  # noqa: E402
     build_authorization_url,
     generate_pkce_pair,
     generate_state,
+    login_with_password,
     parse_callback,
+    parse_login_form_action,
     request_with_auth_retry,
 )
 
@@ -294,6 +298,158 @@ class TestTokenSet(unittest.TestCase):
         self.assertEqual(tokens.expires_at, 1300.0)
         self.assertFalse(tokens.is_expired(now=1200.0))
         self.assertTrue(tokens.is_expired(now=1250.0))  # within 60s skew
+
+
+LOGIN_PAGE = """<!DOCTYPE html><html><body>
+<form id="kc-form-login" action="https://id.sensorlinx.co/realms/sensorlinx/login-actions/authenticate?session_code=abc&amp;execution=e1&amp;client_id=mobile&amp;tab_id=t1" method="post">
+  <input name="username" type="text">
+  <input name="password" type="password">
+  <input type="hidden" name="credentialId">
+  <input name="login" type="submit" value="Sign In">
+</form></body></html>"""
+
+INVALID_PAGE = """<!DOCTYPE html><html><body>
+<div class="alert-error">Invalid username or password.</div>
+<form id="kc-form-login" action="https://id.sensorlinx.co/realms/sensorlinx/login-actions/authenticate?session_code=def" method="post">
+  <input name="username" type="text"><input name="password" type="password">
+</form></body></html>"""
+
+
+class FakeFormResponse:
+    def __init__(self, status, body="", headers=None):
+        self.status = status
+        self._body = body
+        self.headers = headers or {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def text(self):
+        return self._body
+
+    async def json(self):
+        return {}
+
+
+class FakeFormSession:
+    """Session replaying queued responses for get/post, recording calls."""
+
+    def __init__(self, responses):
+        self._responses = list(responses)
+        self.calls = []
+
+    def get(self, url, headers=None):
+        self.calls.append({"method": "GET", "url": url, "headers": headers})
+        return self._responses.pop(0)
+
+    def post(self, url, data=None, headers=None, allow_redirects=True):
+        self.calls.append(
+            {
+                "method": "POST",
+                "url": url,
+                "data": data,
+                "headers": headers,
+                "allow_redirects": allow_redirects,
+            }
+        )
+        return self._responses.pop(0)
+
+
+class TestParseLoginFormAction(unittest.TestCase):
+    def test_extracts_action_and_unescapes_entities(self):
+        action = parse_login_form_action(LOGIN_PAGE)
+        self.assertTrue(action.startswith("https://id.sensorlinx.co/"))
+        self.assertIn("session_code=abc&execution=e1", action)
+        self.assertNotIn("&amp;", action)
+
+    def test_prefers_form_with_password_input(self):
+        html = (
+            '<form action="/search"><input name="q" type="text"></form>'
+            '<form action="/login"><input name="password" type="password"></form>'
+        )
+        self.assertEqual(parse_login_form_action(html), "/login")
+
+    def test_missing_form_returns_none(self):
+        self.assertIsNone(parse_login_form_action("<html><body>hi</body></html>"))
+        self.assertIsNone(parse_login_form_action(""))
+
+
+class TestLoginWithPassword(unittest.IsolatedAsyncioTestCase):
+    async def test_successful_login_captures_code(self):
+        location = (
+            "com.hbxcontrols.sensorlinx://oauth/callback"
+            "?code=code-xyz&state=state-1&session_state=s1"
+        )
+        session = FakeFormSession(
+            [
+                FakeFormResponse(200, LOGIN_PAGE),
+                FakeFormResponse(302, "", {"Location": location}),
+            ]
+        )
+        code = await login_with_password(
+            session, "user@example.com", "secret", "challenge-1", "state-1"
+        )
+        self.assertEqual(code, "code-xyz")
+        get_call, post_call = session.calls
+        self.assertIn("code_challenge=challenge-1", get_call["url"])
+        self.assertIn("state=state-1", get_call["url"])
+        self.assertEqual(
+            post_call["data"],
+            {
+                "username": "user@example.com",
+                "password": "secret",
+                "credentialId": "",
+            },
+        )
+        self.assertFalse(post_call["allow_redirects"])
+
+    async def test_invalid_credentials_detected(self):
+        session = FakeFormSession(
+            [FakeFormResponse(200, LOGIN_PAGE), FakeFormResponse(200, INVALID_PAGE)]
+        )
+        with self.assertRaises(InvalidCredentialsError):
+            await login_with_password(
+                session, "user@example.com", "wrong", "challenge-1", "state-1"
+            )
+
+    async def test_missing_form_raises_login_flow_error(self):
+        session = FakeFormSession([FakeFormResponse(200, "<html>no form</html>")])
+        with self.assertRaises(LoginFlowError):
+            await login_with_password(
+                session, "user@example.com", "secret", "challenge-1", "state-1"
+            )
+
+    async def test_unexpected_page_raises_login_flow_error(self):
+        # e.g. MFA / required-action page re-rendered with 200
+        session = FakeFormSession(
+            [
+                FakeFormResponse(200, LOGIN_PAGE),
+                FakeFormResponse(200, "<html>Enter one-time code</html>"),
+            ]
+        )
+        with self.assertRaises(LoginFlowError):
+            await login_with_password(
+                session, "user@example.com", "secret", "challenge-1", "state-1"
+            )
+
+    async def test_state_mismatch_redirect_raises_login_flow_error(self):
+        location = (
+            "com.hbxcontrols.sensorlinx://oauth/callback"
+            "?code=code-xyz&state=evil"
+        )
+        session = FakeFormSession(
+            [
+                FakeFormResponse(200, LOGIN_PAGE),
+                FakeFormResponse(302, "", {"Location": location}),
+            ]
+        )
+        with self.assertRaises(LoginFlowError):
+            await login_with_password(
+                session, "user@example.com", "secret", "challenge-1", "state-1"
+            )
 
 
 if __name__ == "__main__":

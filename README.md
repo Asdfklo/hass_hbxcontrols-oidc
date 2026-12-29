@@ -26,8 +26,8 @@ water_heater/weather, coordinator polling, optimistic overrides) is
 | Stored credential | username + password in config entry | refresh token only (rotates on every use, persisted back to the entry) |
 | API base | `https://mobile.sensorlinx.co` | `https://api.sensorlinx.co` |
 | Client library | PyPI pin `pysensorlinx==0.5.6` | vendored under `custom_components/hbx_controls/vendor/pysensorlinx/` (patched auth + host; `glom` is the only manifest requirement) |
-| Config flow | username/password form | sign-in URL → paste callback URL/code (state-validated) |
-| Reauth | re-enter password | repeat OIDC paste-callback flow |
+| Config flow | username/password form | email/password form login (primary) or sign-in URL → paste callback URL/code (fallback) |
+| Reauth | re-enter password | repeat sign-in (either method) |
 | Options | credentials + scan interval | scan interval only |
 
 Why vendored instead of a PyPI pin: the fix lives in the client (auth +
@@ -41,7 +41,7 @@ authorization URL, callback parsing, token exchange/refresh, and a
 `TokenManager` that refreshes before expiry (60 s skew), persists rotated
 refresh tokens, and retries a request exactly once on HTTP 401 after a
 forced refresh. It has no HA/aiohttp imports and is unit-tested standalone
-(`tests/test_oidc.py`, 22 tests, stdlib unittest with mocked HTTP).
+(`tests/test_oidc.py`, 30 tests, stdlib unittest with mocked HTTP).
 
 Existing upstream config entries (v1, username/password) migrate to v2:
 credentials are dropped and HA prompts reauth, which runs the OIDC flow.
@@ -70,9 +70,20 @@ credentials are dropped and HA prompts reauth, which runs the OIDC flow.
 2. Restart Home Assistant.
 3. **Settings → Devices & Services → Add Integration → HBX Controls
    (OIDC fork)**. (Or, with a migrated entry, click **Reauthenticate**.)
-4. The flow shows a SensorLinx sign-in URL. Open it in a **desktop
-   browser**, sign in with your SensorLinx account.
-5. After sign-in the browser tries to open
+4. Choose **Sign in with email and password** and enter your SensorLinx
+   credentials. HA signs in to HBX's Keycloak server
+   (`id.sensorlinx.co`) for you — the password is sent only there, over
+   TLS, and is **not stored**; only a refresh token is kept. Done.
+5. Entities appear after the first poll (default 5 min interval;
+   adjustable in the integration options).
+
+### Fallback: paste callback URL
+
+If form sign-in is blocked (e.g. MFA or a required action on your
+account), choose **Paste callback URL (advanced)** instead:
+
+1. Open the shown sign-in URL in a **desktop browser** and sign in.
+2. The browser tries to open
    `com.hbxcontrols.sensorlinx://oauth/callback?code=...&state=...` and
    fails / prompts to open an app — expected, HBX only registered that
    custom-scheme redirect. Copy the full failed URL:
@@ -81,11 +92,8 @@ credentials are dropped and HA prompts reauth, which runs the OIDC flow.
      signing in → the `login-actions/authenticate` response's
      **Location** header is the callback URL.
    - Or paste just the `code=` value.
-6. Back in HA, continue the flow and paste the callback URL (or code).
-   Codes are one-time and expire quickly; if HA says the code was
-   rejected, it generates a fresh sign-in URL — redo from step 4.
-7. Entities appear after the first poll (default 5 min interval;
-   adjustable in the integration options).
+3. Paste it into HA. Codes are one-time and expire quickly; if HA says
+   the code was rejected, it generates a fresh sign-in URL — redo.
 
 ## Siri via HomeKit Bridge
 
@@ -106,8 +114,12 @@ in the integration entities.
 
 ## Security notes
 
-- **No password is stored or seen by HA.** Sign-in happens on HBX's
-  Keycloak page; HA only receives tokens.
+- **No password is stored.** With the email/password method, HA sends
+  your credentials once, over TLS, to HBX's sign-in server
+  (`id.sensorlinx.co`) to complete the Keycloak login form, then drops
+  them; only the refresh token is kept. If you'd rather HA never see
+  your password, use the paste-callback fallback — sign-in then happens
+  entirely in your browser.
 - The **refresh token is stored in the HA config entry**
   (`.storage/core.config_entries`, plaintext JSON like all HA config
   entries). Anyone with that file + network access can mint access tokens

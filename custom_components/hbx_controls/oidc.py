@@ -10,17 +10,21 @@ Verified parameters (2026-12-29, live against HBX):
 
 - Public client ``mobile``, authorization-code flow, PKCE S256.
 - Only registered redirect URI is the app custom scheme
-  ``com.hbxcontrols.sensorlinx://oauth/callback`` (https/localhost -> 400),
-  so the config flow uses a paste-the-callback-URL step.
+  ``com.hbxcontrols.sensorlinx://oauth/callback`` (https/localhost -> 400).
+  Primary login therefore drives Keycloak's HTML login form server-side
+  (GET auth URL, POST credentials, capture the 302 Location) and the
+  paste-the-callback-URL flow remains as a fallback.
 - Scope ``openid profile email offline_access``; access token 300 s,
   refresh token rotates on every use.
 - Direct-access (password) grant is disabled for the ``mobile`` client.
 
 This module is deliberately free of Home Assistant and aiohttp imports so it
 can be unit-tested standalone. HTTP is done through a duck-typed async
-session: ``session.post(url, data=..., headers=...)`` returning an async
-context manager whose response has ``.status`` and ``await .json()`` /
-``await .text()`` (aiohttp's interface).
+session: ``session.get/post(url, data=..., headers=...,
+allow_redirects=...)`` returning an async context manager whose response
+has ``.status``, ``.headers`` and ``await .json()`` / ``await .text()``
+(aiohttp's interface). The session must keep cookies between the login
+form GET and POST (aiohttp does by default).
 """
 
 from __future__ import annotations
@@ -33,7 +37,8 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
-from urllib.parse import parse_qs, urlencode, urlparse
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -139,6 +144,134 @@ def parse_callback(user_input: str, expected_state: Optional[str]) -> str:
     if any(ch.isspace() for ch in text) or "/" in text or "?" in text:
         raise InvalidCallbackError("Input is neither a callback URL nor a code")
     return text
+
+
+class InvalidCredentialsError(OIDCError):
+    """Keycloak rejected the username/password (login form re-rendered)."""
+
+
+class LoginFlowError(OIDCError):
+    """The Keycloak form flow hit an unexpected page.
+
+    Covers MFA / required-action pages, a missing login form, and any
+    other response that is neither a code redirect nor a credential
+    rejection. Callers should direct the user to the paste-callback
+    fallback.
+    """
+
+
+class _LoginFormParser(HTMLParser):
+    """Find the Keycloak login form's action URL.
+
+    Keycloak renders ``<form id="kc-form-login" action="...">`` containing
+    username/password inputs. Prefer a form containing a password input;
+    fall back to the kc-form-login id. Attribute values arrive already
+    entity-unescaped from HTMLParser (``&amp;`` -> ``&``).
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._current_action: Optional[str] = None
+        self._current_has_password = False
+        self.action_with_password: Optional[str] = None
+        self.action_by_id: Optional[str] = None
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        attr = dict(attrs)
+        if tag == "form":
+            self._current_action = attr.get("action")
+            self._current_has_password = False
+            if attr.get("id") == "kc-form-login" and self._current_action:
+                self.action_by_id = self._current_action
+        elif tag == "input" and self._current_action is not None:
+            if (attr.get("type") or "").lower() == "password":
+                self._current_has_password = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form":
+            if self._current_has_password and self._current_action:
+                self.action_with_password = self._current_action
+            self._current_action = None
+            self._current_has_password = False
+
+
+def parse_login_form_action(html_text: str) -> Optional[str]:
+    """Return the login form action URL from a Keycloak page, or None."""
+    parser = _LoginFormParser()
+    try:
+        parser.feed(html_text or "")
+        parser.close()
+    except Exception:  # malformed HTML: treat as no form
+        return None
+    return parser.action_with_password or parser.action_by_id
+
+
+# Substrings Keycloak uses when re-rendering the login form after a
+# credential rejection (default themes, en). Lower-cased matching.
+_INVALID_CREDENTIAL_MARKERS = (
+    "invalid username or password",
+    "invalid user name or password",
+)
+
+
+async def login_with_password(
+    session: Any,
+    username: str,
+    password: str,
+    code_challenge: str,
+    state: str,
+) -> str:
+    """Drive Keycloak's HTML login form; return the authorization code.
+
+    GET the authorization URL (session keeps cookies), parse the login
+    form action, POST username/password without following redirects, and
+    capture the code from the 302 Location header. The password is used
+    only for this POST to id.sensorlinx.co; it is never stored or logged.
+
+    Raises InvalidCredentialsError on credential rejection,
+    LoginFlowError on any unexpected page (MFA, required actions, ...).
+    Network errors propagate from the session.
+    """
+    auth_url = build_authorization_url(code_challenge, state)
+    async with session.get(auth_url) as resp:
+        page = await resp.text()
+        if resp.status != 200:
+            raise LoginFlowError(
+                f"Authorization page returned HTTP {resp.status}"
+            )
+    action = parse_login_form_action(page)
+    if not action:
+        raise LoginFlowError("No login form found on authorization page")
+    action = urljoin(auth_url, action)
+
+    async with session.post(
+        action,
+        data={"username": username, "password": password, "credentialId": ""},
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Referer": auth_url,
+        },
+        allow_redirects=False,
+    ) as resp:
+        if resp.status in (301, 302, 303, 307, 308):
+            location = resp.headers.get("Location", "")
+            if not location:
+                raise LoginFlowError("Login redirect without Location header")
+            # Reuse callback parsing for code extraction + state check.
+            try:
+                return parse_callback(location, state)
+            except InvalidCallbackError as exc:
+                raise LoginFlowError(str(exc)) from exc
+        body = await resp.text()
+        lowered = body.lower()
+        if resp.status == 200 and any(
+            marker in lowered for marker in _INVALID_CREDENTIAL_MARKERS
+        ):
+            raise InvalidCredentialsError("Invalid username or password")
+        raise LoginFlowError(
+            f"Unexpected login response HTTP {resp.status} "
+            "(MFA or a required action may be pending)"
+        )
 
 
 @dataclass

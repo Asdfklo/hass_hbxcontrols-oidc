@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.1.0 — 2026-12-29
+
+- **Email/password sign-in is now the primary login.** HA drives HBX's
+  Keycloak login form server-side (authorization-code + PKCE underneath),
+  so there's no more copying the `com.hbxcontrols.sensorlinx://` callback
+  URL out of a browser error page. The password is sent only to
+  `id.sensorlinx.co` over TLS and is never stored or logged; only the
+  refresh token is kept, as before.
+- Paste-callback flow kept as an **advanced fallback** (e.g. MFA or
+  required actions on the account), in both setup and reauth.
+- 8 new unit tests for the form-login path (30 total).
+
 ## v1.0.0 — 2026-12-29
 
 First release of the OIDC fork of

@@ -2,24 +2,41 @@
   "config": {
     "step": {
       "user": {
-        "title": "HBX Controls \u2014 SensorLinx sign-in",
-        "description": "HBX now uses SensorLinx (Keycloak) sign-in. Open this URL in a browser and sign in:\n\n{auth_url}\n\nAfter signing in, your browser will try to open the SensorLinx app and fail \u2014 that is expected. Copy the full failed address (it starts with com.hbxcontrols.sensorlinx://oauth/callback) from the address bar or the open-app prompt, then continue to paste it. Tip: on desktop Chrome, DevTools \u2192 Network \u2192 Preserve log shows the redirect Location header if the address bar does not."
+        "title": "HBX Controls — SensorLinx sign-in",
+        "menu_options": {
+          "credentials": "Sign in with email and password",
+          "callback": "Paste callback URL (advanced)"
+        }
+      },
+      "credentials": {
+        "title": "Sign in to SensorLinx",
+        "description": "Enter your SensorLinx email and password. They are sent only to HBX's sign-in server (id.sensorlinx.co) over TLS to complete sign-in; the password is not stored. Only a refresh token is kept.",
+        "data": {
+          "username": "Email",
+          "password": "Password"
+        }
       },
       "callback": {
         "title": "Paste callback URL",
-        "description": "Paste the full com.hbxcontrols.sensorlinx://oauth/callback?code=... URL from your browser, or just the code value. Sign-in URL again if you need it:\n\n{auth_url}",
+        "description": "Open this URL in a browser and sign in:\n\n{auth_url}\n\nAfter signing in, your browser will try to open the SensorLinx app and fail — that is expected. Paste the full failed com.hbxcontrols.sensorlinx://oauth/callback?code=... URL here, or just the code value. Tip: on desktop Chrome, DevTools → Network → Preserve log shows the redirect Location header if the address bar does not.",
         "data": {
           "callback": "Callback URL or code"
         }
       },
       "reauth_confirm": {
         "title": "Reauthenticate HBX Controls",
-        "description": "Your SensorLinx session is no longer valid. Open this URL, sign in, then continue and paste the callback URL:\n\n{auth_url}"
+        "description": "Your SensorLinx session is no longer valid. Sign in again:",
+        "menu_options": {
+          "credentials": "Sign in with email and password",
+          "callback": "Paste callback URL (advanced)"
+        }
       }
     },
     "error": {
       "cannot_connect": "Failed to connect to SensorLinx",
-      "auth_failed": "Sign-in code was rejected (expired or already used). A fresh sign-in URL has been generated \u2014 open it and paste the new callback.",
+      "invalid_auth": "Invalid email or password",
+      "login_flow_failed": "SensorLinx sign-in hit an unexpected step (for example MFA or a required action). Go back and use \"Paste callback URL (advanced)\" instead.",
+      "auth_failed": "Sign-in code was rejected (expired or already used). A fresh sign-in URL has been generated — open it and paste the new callback.",
       "invalid_callback": "That does not look like a valid callback URL or code, or the state did not match. Paste the full com.hbxcontrols.sensorlinx://oauth/callback?... URL.",
       "unknown": "Unexpected error occurred"
     },
