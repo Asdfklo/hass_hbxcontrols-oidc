@@ -1,0 +1,17 @@
+{
+  "domain": "hbx_controls",
+  "name": "HBX Controls (OIDC fork)",
+  "codeowners": [
+    "@Asdfklo"
+  ],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/Asdfklo/hass_hbxcontrols-oidc",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/Asdfklo/hass_hbxcontrols-oidc/issues",
+  "requirements": [
+    "glom"
+  ],
+  "version": "2.7.0-oidc.1"
+}
