@@ -13,5 +13,5 @@
   "requirements": [
     "glom"
   ],
-  "version": "2.7.0-oidc.1"
+  "version": "1.0.0"
 }
