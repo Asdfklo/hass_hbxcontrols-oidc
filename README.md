@@ -1,6 +1,6 @@
 # HBX Controls for Home Assistant — OIDC fork
 
-Private fork of [sslivins/hass_hbxcontrols](https://github.com/sslivins/hass_hbxcontrols)
+Fork of [sslivins/hass_hbxcontrols](https://github.com/sslivins/hass_hbxcontrols)
 v2.7.0 (MIT) that works with HBX's current SensorLinx authentication.
 
 ## Why this fork exists
@@ -31,8 +31,7 @@ water_heater/weather, coordinator polling, optimistic overrides) is
 | Options | credentials + scan interval | scan interval only |
 
 Why vendored instead of a PyPI pin: the fix lives in the client (auth +
-host), upstream PyPI still ships the broken legacy login, and a private
-fork shouldn't depend on a package version that can't authenticate.
+host), upstream PyPI still ships the broken legacy login, and this fork shouldn't depend on a package version that can't authenticate.
 Vendoring keeps the whole fix in one repo with no external pin to break.
 The vendored copy keeps its MIT LICENSE and attribution; fork changes are
 marked in its module docstring and in `Sensorlinx` class docstring.
@@ -48,6 +47,20 @@ Existing upstream config entries (v1, username/password) migrate to v2:
 credentials are dropped and HA prompts reauth, which runs the OIDC flow.
 
 ## Install
+
+### Via HACS (recommended)
+
+1. HACS (or **Settings → Marketplace** on HA 2026.11+) → ⋮ →
+   **Custom repositories** → add
+   `https://github.com/Asdfklo/hass_hbxcontrols-oidc`, type
+   **Integration**.
+2. Search for **HBX Controls**, **Download**, restart Home Assistant.
+   If upstream HBX Controls is already installed via HACS, remove it
+   first — same domain (`hbx_controls`), only one can load. Existing
+   entities/devices keep their IDs.
+3. Continue at step 3 below.
+
+### Manual
 
 1. Copy `custom_components/hbx_controls/` into your HA config directory
    (`<config>/custom_components/hbx_controls/`). If upstream HBX Controls

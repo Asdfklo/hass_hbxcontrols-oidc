@@ -1,5 +1,5 @@
 {
-  "name": "HBX Controls integration for Home Assistant",
+  "name": "HBX Controls (OIDC fork)",
   "hacs": "1.6.0",
   "homeassistant": "2024.11.0"
 }
